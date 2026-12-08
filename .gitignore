@@ -1,0 +1,30 @@
+# macOS
+.DS_Store
+
+# Xcode
+build/
+DerivedData/
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+*.xcuserstate
+
+# 构建产物
+*.ipa
+*.app
+Payload/
+*.dSYM.zip
+*.dSYM
+
+# 依赖
+Pods/
+.swiftpm/
+
+# 编辑器
+.vscode/
+.idea/
+*.swp
+
+# 本地配置
+local.xcconfig
+Secrets.plist
