@@ -2,32 +2,40 @@ import Foundation
 import Combine
 import UIKit
 
-/// 采样调度 + 状态持有。UI 只读 @Published 字段。
+/// 采样调度 + 状态持有 + 发热事件生成。
+/// UI 只读 @Published 字段，每 2 秒刷新一次。
 final class MonitorEngine: ObservableObject {
 
-    @Published var items: [AttributionItem] = []
+    // MARK: - 输出
+
     @Published var system = SystemSnapshot()
-    @Published var processCount = 0
-    @Published var probeMessage = ""
-    @Published var canReadOthers = false
+    @Published var items: [AttributionItem] = []
     @Published var ascending = true
+    @Published var cpuBaseline: Double = 0
+    @Published var anomaly = false
+    @Published var lastUpdate = Date()
 
-    private let sampler = ProcessSampler()
+    let store: EventStore
+
+    // MARK: - 内部
+
     private let sysSampler = SystemSampler()
-    private let detector = RunawayDetector()
-    private var engine = AttributionEngine()
-
-    private let queue = DispatchQueue(label: "heat.monitor", qos: .userInitiated)
-    private var prev: [pid_t: (cpu: UInt64, wake: UInt64, disk: UInt64)] = [:]
-    private var prevTime: Date?
+    private var attribution = AttributionEngine()
     private var timer: Timer?
-    private var busy = false
+
+    /// 最近 60 次整机 CPU（约 2 分钟），用于算自身基线与判异常
+    private var cpuHistory: [Double] = []
+
+    /// 当前正在累积的发热时段
+    private var currentEvent: HeatEvent?
+
+    init(store: EventStore) {
+        self.store = store
+    }
+
+    // MARK: - 生命周期
 
     func start() {
-        sampler.probe()
-        probeMessage = sampler.probeMessage
-        canReadOthers = sampler.canReadOthers
-
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             self?.tick()
@@ -39,51 +47,81 @@ final class MonitorEngine: ObservableObject {
     func stop() {
         timer?.invalidate()
         timer = nil
+        closeCurrentEvent()
+        store.flush()
     }
 
-    func toggleSort() { ascending.toggle() }
+    func toggleSort() {
+        ascending.toggle()
+    }
 
     // MARK: - 一轮采样
 
     private func tick() {
         let sys = sysSampler.sample()
         system = sys
+        lastUpdate = Date()
 
-        queue.async { [weak self] in
-            guard let self, !self.busy else { return }
-            self.busy = true
-            defer { self.busy = false }
+        // 自身基线（滚动 2 分钟）
+        cpuHistory.append(sys.totalCPU)
+        if cpuHistory.count > 60 { cpuHistory.removeFirst() }
+        let avg = cpuHistory.reduce(0, +) / Double(max(cpuHistory.count, 1))
+        cpuBaseline = avg
 
-            var procs = self.sampler.snapshot()
-            let now = Date()
-            let dt = max(now.timeIntervalSince(self.prevTime ?? now), 0.1)
+        // 异常判定：明显高于平时，且不是充电导致的正常升温
+        let high = sys.totalCPU > max(avg * 1.8, 0.55)
+        anomaly = high && sys.batteryState != .charging && sys.thermalState != .nominal
 
-            for i in procs.indices {
-                let p = procs[i]
-                guard let old = self.prev[p.id] else { continue }
-                let dCPU = p.cpuNanos > old.cpu ? p.cpuNanos - old.cpu : 0
-                let dWake = p.wakeups > old.wake ? p.wakeups - old.wake : 0
-                let dDisk = p.diskWriteBytes > old.disk ? p.diskWriteBytes - old.disk : 0
+        // 归因
+        items = attribution.compute(system: sys, anomaly: anomaly)
 
-                // 100 = 占满 1 个核心
-                procs[i].cpuPercent = Double(dCPU) / (dt * 1_000_000_000) * 100
-                procs[i].wakeupRate = Double(dWake) / dt
-                procs[i].diskWriteRate = Double(dDisk) / dt
+        // 事件记录
+        trackEvent(sys)
+    }
+
+    // MARK: - 发热时段
+
+    private func trackEvent(_ sys: SystemSnapshot) {
+        let level = HeatEvent.level(of: sys.thermalState)
+
+        if level >= 1 {
+            if var ev = currentEvent {
+                // 等级可能继续爬升
+                ev.level = max(ev.level, level)
+                ev.peakCPU = max(ev.peakCPU, sys.totalCPU)
+                ev.avgBrightness = (ev.avgBrightness + sys.screenBrightness) / 2
+                ev.wasCharging = ev.wasCharging || (sys.batteryState == .charging)
+                ev.cellular = ev.cellular || sys.isExpensiveNetwork
+                ev.end = Date()
+                store.update(ev)
+                currentEvent = ev
+            } else {
+                let ev = HeatEvent(
+                    start: Date(),
+                    end: Date(),
+                    level: level,
+                    peakCPU: sys.totalCPU,
+                    avgBrightness: sys.screenBrightness,
+                    wasCharging: sys.batteryState == .charging,
+                    cellular: sys.isExpensiveNetwork
+                )
+                currentEvent = ev
+                store.append(ev)
             }
-
-            self.prev = Dictionary(
-                procs.map { ($0.id, (cpu: $0.cpuNanos, wake: $0.wakeups, disk: $0.diskWriteBytes)) },
-                uniquingKeysWith: { a, _ in a }
-            )
-            self.prevTime = now
-
-            let runaway = self.detector.update(processes: procs)
-            let result = self.engine.compute(processes: procs, system: sys, runawayPids: runaway)
-
-            DispatchQueue.main.async {
-                self.items = result
-                self.processCount = procs.count
-            }
+        } else {
+            closeCurrentEvent()
         }
+    }
+
+    private func closeCurrentEvent() {
+        guard var ev = currentEvent else { return }
+        ev.end = Date()
+        // 太短（不足 10 秒）的瞬时抖动不保留，避免列表噪音
+        if ev.duration < 10 {
+            store.delete(ev)
+        } else {
+            store.update(ev)
+        }
+        currentEvent = nil
     }
 }

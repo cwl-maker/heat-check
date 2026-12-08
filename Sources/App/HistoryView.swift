@@ -1,0 +1,263 @@
+import SwiftUI
+
+// MARK: - 发热记录
+
+struct HistoryView: View {
+    @ObservedObject var engine: MonitorEngine
+    @ObservedObject var store: EventStore
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if store.events.isEmpty {
+                    VStack {
+                        EmptyStateBox(
+                            systemImage: "clock.badge.questionmark",
+                            title: "还没有记录",
+                            message: "当手机温度升到「温热」及以上时，\n会自动记录这段时间的环境信息。"
+                        )
+                        .cardSurface()
+                        .padding(.horizontal, Theme.hPad)
+                        Spacer()
+                    }
+                    .padding(.top, 40)
+                } else {
+                    ScrollView {
+                        VStack(spacing: 16) {
+                            SummaryCard(store: store)
+                            HourHeatCard(store: store)
+                            EventListCard(store: store)
+
+                            Button(role: .destructive) {
+                                store.clearAll()
+                            } label: {
+                                Text("清空全部记录")
+                                    .font(.footnote)
+                            }
+                            .padding(.top, 4)
+                            .padding(.bottom, 20)
+                        }
+                        .padding(.horizontal, Theme.hPad)
+                        .padding(.vertical, 8)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle("发热记录")
+            .navigationBarTitleDisplayMode(.large)
+        }
+    }
+}
+
+// MARK: - 概览
+
+struct SummaryCard: View {
+    @ObservedObject var store: EventStore
+
+    private var totalDurationText: String {
+        let total = store.events.reduce(0) { $0 + $1.duration }
+        if total < 60 { return "\(Int(total)) 秒" }
+        if total < 3600 { return "\(Int(total / 60)) 分钟" }
+        return String(format: "%.1f 小时", total / 3600)
+    }
+
+    private var highestLabel: String {
+        let maxLevel = store.events.map(\.level).max() ?? 0
+        switch maxLevel {
+        case 3: return "过热"
+        case 2: return "较热"
+        case 1: return "温热"
+        default: return "—"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("概览")
+                    .font(.headline)
+                Spacer()
+                Text("共 \(store.events.count) 次记录")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 0) {
+                stat("今日", "\(store.todayEvents.count) 次")
+                stat("累计时长", totalDurationText)
+                stat("最高等级", highestLabel)
+            }
+
+            let causes = store.topCauses(limit: 3)
+            if !causes.isEmpty {
+                Divider()
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("最常出现的条件")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        ForEach(causes) { c in
+                            Text("\(c.name) ×\(c.count)")
+                                .font(.system(size: 11, weight: .medium))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(Color(.tertiarySystemFill), in: Capsule())
+                        }
+                    }
+                }
+            }
+        }
+        .cardSurface()
+    }
+
+    private func stat(_ title: String, _ value: String) -> some View {
+        VStack(spacing: 3) {
+            Text(value)
+                .font(.system(size: 19, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+            Text(title)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+// MARK: - 24 小时分布
+
+struct HourHeatCard: View {
+    @ObservedObject var store: EventStore
+
+    private var bins: [Double] {
+        store.hourlyHeatLast7Days()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("发热时段分布")
+                    .font(.headline)
+                Spacer()
+                Text("最近 7 天")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(alignment: .bottom, spacing: 3) {
+                ForEach(0..<24, id: \.self) { h in
+                    VStack(spacing: 4) {
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .fill(barColor(bins[h]))
+                            .frame(height: max(bins[h] * 52, 3.0))
+                        Text(h % 6 == 0 ? "\(h)" : " ")
+                            .font(.system(size: 8))
+                            .foregroundStyle(.tertiary)
+                            .frame(height: 10)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+            .frame(height: 70, alignment: .bottom)
+        }
+        .cardSurface()
+    }
+
+    private func barColor(_ v: Double) -> Color {
+        if v < 0.15 { return Color(.quaternarySystemFill) }
+        if v < 0.40 { return Color.yellow.opacity(0.75) }
+        if v < 0.70 { return Color.orange }
+        return Color.red
+    }
+}
+
+// MARK: - 记录列表
+
+struct EventListCard: View {
+    @ObservedObject var store: EventStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("全部记录")
+                .font(.headline)
+                .padding(.horizontal, Theme.cardPad)
+                .padding(.top, Theme.cardPad)
+                .padding(.bottom, 10)
+
+            Divider()
+                .padding(.horizontal, Theme.cardPad)
+
+            ForEach(store.events) { event in
+                EventRow(event: event)
+                    .contextMenu {
+                        Button(role: .destructive) {
+                            store.delete(event)
+                        } label: {
+                            Label("删除这条记录", systemImage: "trash")
+                        }
+                    }
+                if event.id != store.events.last?.id {
+                    Divider()
+                        .padding(.leading, Theme.cardPad + 20)
+                }
+            }
+        }
+        .cardSurface(padding: 0)
+        .padding(.bottom, 4)
+    }
+}
+
+struct EventRow: View {
+    let event: HeatEvent
+
+    private var dateText: String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "MM-dd HH:mm"
+        return f.string(from: event.start)
+    }
+
+    private var levelColor: Color {
+        switch event.level {
+        case 3: return .purple
+        case 2: return .orange
+        default: return .yellow
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Circle()
+                .fill(levelColor)
+                .frame(width: 8, height: 8)
+                .padding(.top, 6)
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 8) {
+                    Text(event.label)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(levelColor)
+                    Text(event.durationText)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(dateText)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+
+                HStack(spacing: 5) {
+                    ForEach(event.causeTags, id: \.self) { tag in
+                        Text(tag)
+                            .font(.system(size: 10, weight: .medium))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color(.tertiarySystemFill), in: Capsule())
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, Theme.cardPad)
+        .padding(.vertical, 11)
+    }
+}

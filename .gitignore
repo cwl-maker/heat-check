@@ -28,3 +28,8 @@ Pods/
 # 本地配置
 local.xcconfig
 Secrets.plist
+
+# 本地安装包与调试截图（不入库）
+iTunes64Setup.exe
+_screen*.png
+_sideloadly*.png
