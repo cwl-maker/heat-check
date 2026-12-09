@@ -20,10 +20,11 @@ final class EventStore: ObservableObject {
     // MARK: - 读写
 
     private func load() {
-        guard let data = try? Data(contentsOf: fileURL),
-              let list = try? JSONDecoder().decode([HeatEvent].self, from: data) else {
-            return
-        }
+        guard let data = try? Data(contentsOf: fileURL) else { return }
+        let decoder = JSONDecoder()
+        // 必须与 save() 的 .iso8601 保持一致，否则解码失败、记录全部丢失
+        decoder.dateDecodingStrategy = .iso8601
+        guard let list = try? decoder.decode([HeatEvent].self, from: data) else { return }
         events = list.sorted { $0.start > $1.start }
     }
 

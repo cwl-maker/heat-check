@@ -1,4 +1,5 @@
 import SwiftUI
+import Charts
 
 // MARK: - 首页：实时监测 + 归因
 
@@ -26,6 +27,10 @@ struct DashboardView: View {
                         items: engine.items,
                         anomaly: engine.anomaly
                     )
+
+                    AdviceCard(insights: engine.currentAdvice())
+
+                    TelemetryCard(points: engine.telemetry)
 
                     AttributionCard(
                         items: sortedItems,
@@ -312,5 +317,118 @@ struct ProgressBar: View {
             }
         }
         .frame(height: 5)
+    }
+}
+
+// MARK: - 即时建议
+
+struct AdviceCard: View {
+    let insights: [Insight]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 6) {
+                Image(systemName: "wand.and.stars")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("现在可以做")
+                    .font(.headline)
+                Spacer()
+            }
+
+            ForEach(insights) { insight in
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: insight.icon)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(insight.tint)
+                        .frame(width: 24, height: 24)
+                        .background(insight.tint.opacity(0.12), in: Circle())
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(insight.title)
+                            .font(.subheadline.weight(.medium))
+                        Text(insight.body)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .cardSurface()
+    }
+}
+
+// MARK: - 实时曲线
+
+struct TelemetryCard: View {
+    let points: [TelemetryPoint]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("CPU 曲线")
+                    .font(.headline)
+                Spacer()
+                Text(points.count < 2 ? "采集中" : "近 \(max(points.count * 10 / 60, 1)) 分钟")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+
+            if points.count < 2 {
+                Text("正在采集数据，约 20 秒后出现曲线")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 100)
+                    .multilineTextAlignment(.center)
+            } else {
+                Chart(points) { p in
+                    AreaMark(
+                        x: .value("时间", p.time),
+                        y: .value("CPU", p.cpu * 100)
+                    )
+                    .foregroundStyle(
+                        LinearGradient(
+                            colors: [Color.orange.opacity(0.35), Color.orange.opacity(0.03)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .interpolationMethod(.catmullRom)
+
+                    LineMark(
+                        x: .value("时间", p.time),
+                        y: .value("CPU", p.cpu * 100)
+                    )
+                    .foregroundStyle(Color.orange)
+                    .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .interpolationMethod(.catmullRom)
+                }
+                .chartYScale(domain: 0...100)
+                .chartYAxis {
+                    AxisMarks(position: .leading, values: [0, 50, 100]) { value in
+                        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3, 3]))
+                            .foregroundStyle(Color.secondary.opacity(0.2))
+                        AxisValueLabel {
+                            if let v = value.as(Int.self) {
+                                Text("\(v)%")
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
+                }
+                .chartXAxis {
+                    AxisMarks(values: .automatic(desiredCount: 3)) { _ in
+                        AxisValueLabel(format: .dateTime.hour().minute())
+                            .font(.system(size: 9))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .frame(height: 130)
+            }
+        }
+        .cardSurface()
     }
 }

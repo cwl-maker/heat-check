@@ -5,17 +5,25 @@ import UIKit
 // MARK: - 耗电排行导入（电池页截图 OCR）
 
 struct ImportView: View {
-    @ObservedObject var engine: MonitorEngine
+    @ObservedObject var store: BatteryStore
 
     @State private var pickerItem: PhotosPickerItem?
     @State private var previewImage: UIImage?
-    @State private var results: [BatteryUsageItem] = []
     @State private var isRecognizing = false
     @State private var ascending = false
     @State private var failed = false
+    @State private var showClear = false
 
     private var sortedResults: [BatteryUsageItem] {
-        results.sorted { ascending ? $0.percent < $1.percent : $0.percent > $1.percent }
+        store.items.sorted { ascending ? $0.percent < $1.percent : $0.percent > $1.percent }
+    }
+
+    private var lastImportText: String {
+        guard let t = store.lastImport else { return "尚未导入" }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "MM-dd HH:mm"
+        return f.string(from: t)
     }
 
     var body: some View {
@@ -33,7 +41,7 @@ struct ImportView: View {
                         resultCard
                     }
 
-                    if results.isEmpty && !isRecognizing {
+                    if store.items.isEmpty && !isRecognizing {
                         EmptyStateBox(
                             systemImage: "doc.text.viewfinder",
                             title: "还没有识别结果",
@@ -55,6 +63,18 @@ struct ImportView: View {
                 Button("知道了", role: .cancel) {}
             } message: {
                 Text("请确认截图来自「设置 → 电池」，并且能看到每个 App 后面的百分比。")
+            }
+            .confirmationDialog(
+                Text("清空耗电数据"),
+                isPresented: $showClear,
+                titleVisibility: .visible
+            ) {
+                Button("清空", role: .destructive) {
+                    store.clear()
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("将删除已保存的 \(store.items.count) 个 App 的耗电记录。")
             }
         }
     }
@@ -152,7 +172,7 @@ struct ImportView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("App 耗电占比")
                         .font(.headline)
-                    Text("来自电池页截图 · \(results.count) 个 App")
+                    Text("\(store.items.count) 个 App · 上次导入 \(lastImportText)")
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
@@ -192,12 +212,21 @@ struct ImportView: View {
             .padding(.horizontal, Theme.cardPad)
             .padding(.vertical, 4)
 
-            Text("这是系统统计的耗电比例，可作为「软件负载」内部的拆分参考。")
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-                .padding(.horizontal, Theme.cardPad)
-                .padding(.top, 6)
-                .padding(.bottom, Theme.cardPad)
+            HStack {
+                Text("来自系统电池页，可作为「软件负载」的内部拆分参考。")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                Spacer()
+                Button(role: .destructive) {
+                    showClear = true
+                } label: {
+                    Text("清空")
+                        .font(.caption2)
+                }
+            }
+            .padding(.horizontal, Theme.cardPad)
+            .padding(.top, 6)
+            .padding(.bottom, Theme.cardPad)
         }
         .cardSurface(padding: 0)
     }
@@ -208,13 +237,15 @@ struct ImportView: View {
         guard let item else { return }
         Task {
             isRecognizing = true
-            results = []
             if let data = try? await item.loadTransferable(type: Data.self),
                let img = UIImage(data: data) {
                 previewImage = img
                 let found = await BatteryOCR.recognize(image: img)
-                results = found
-                if found.isEmpty { failed = true }
+                if found.isEmpty {
+                    failed = true
+                } else {
+                    store.replace(with: found)
+                }
             } else {
                 failed = true
             }

@@ -5,6 +5,21 @@ import SwiftUI
 struct HistoryView: View {
     @ObservedObject var engine: MonitorEngine
     @ObservedObject var store: EventStore
+    @ObservedObject var battery: BatteryStore
+
+    @State private var deleteTarget: DeleteTarget?
+
+    enum DeleteTarget: Identifiable {
+        case one(HeatEvent)
+        case all
+
+        var id: String {
+            switch self {
+            case .one(let e): return e.id.uuidString
+            case .all: return "all"
+            }
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -25,11 +40,14 @@ struct HistoryView: View {
                     ScrollView {
                         VStack(spacing: 16) {
                             SummaryCard(store: store)
+                            LearnCard(insights: engine.learnings(battery: battery.items))
                             HourHeatCard(store: store)
-                            EventListCard(store: store)
+                            EventListCard(store: store) { event in
+                                deleteTarget = .one(event)
+                            }
 
                             Button(role: .destructive) {
-                                store.clearAll()
+                                deleteTarget = .all
                             } label: {
                                 Text("清空全部记录")
                                     .font(.footnote)
@@ -46,6 +64,33 @@ struct HistoryView: View {
             .background(Color(.systemGroupedBackground))
             .navigationTitle("发热记录")
             .navigationBarTitleDisplayMode(.large)
+            .confirmationDialog(
+                Text("确认删除"),
+                isPresented: Binding(
+                    get: { deleteTarget != nil },
+                    set: { if !$0 { deleteTarget = nil } }
+                ),
+                titleVisibility: .visible,
+                presenting: deleteTarget
+            ) { target in
+                Button("删除", role: .destructive) {
+                    switch target {
+                    case .one(let event): store.delete(event)
+                    case .all: store.clearAll()
+                    }
+                    deleteTarget = nil
+                }
+                Button("取消", role: .cancel) {
+                    deleteTarget = nil
+                }
+            } message: { target in
+                switch target {
+                case .one:
+                    Text("这条记录删除后无法恢复。")
+                case .all:
+                    Text("将清空全部 \(store.events.count) 条记录，这个操作无法撤销。")
+                }
+            }
         }
     }
 }
@@ -124,6 +169,49 @@ struct SummaryCard: View {
     }
 }
 
+// MARK: - 规律总结（学习引擎输出）
+
+struct LearnCard: View {
+    let insights: [Insight]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 6) {
+                Image(systemName: "brain.head.profile")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("规律总结")
+                    .font(.headline)
+                Spacer()
+                Text("自动分析")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+
+            ForEach(insights) { insight in
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: insight.icon)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(insight.tint)
+                        .frame(width: 24, height: 24)
+                        .background(insight.tint.opacity(0.12), in: Circle())
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(insight.title)
+                            .font(.subheadline.weight(.medium))
+                        Text(insight.body)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .cardSurface()
+    }
+}
+
 // MARK: - 24 小时分布
 
 struct HourHeatCard: View {
@@ -175,6 +263,7 @@ struct HourHeatCard: View {
 
 struct EventListCard: View {
     @ObservedObject var store: EventStore
+    let onDelete: (HeatEvent) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -191,7 +280,7 @@ struct EventListCard: View {
                 EventRow(event: event)
                     .contextMenu {
                         Button(role: .destructive) {
-                            store.delete(event)
+                            onDelete(event)
                         } label: {
                             Label("删除这条记录", systemImage: "trash")
                         }
