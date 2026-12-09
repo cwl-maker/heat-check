@@ -5,18 +5,20 @@ import SwiftUI
 struct HistoryView: View {
     @ObservedObject var engine: MonitorEngine
     @ObservedObject var store: EventStore
-    @ObservedObject var battery: BatteryStore
+    @ObservedObject var snapshots: SnapshotStore
 
     @State private var deleteTarget: DeleteTarget?
 
     enum DeleteTarget: Identifiable {
         case one(HeatEvent)
         case all
+        case snapshot(BatterySnapshot)
 
         var id: String {
             switch self {
             case .one(let e): return e.id.uuidString
             case .all: return "all"
+            case .snapshot(let s): return s.id.uuidString
             }
         }
     }
@@ -40,7 +42,10 @@ struct HistoryView: View {
                     ScrollView {
                         VStack(spacing: 16) {
                             SummaryCard(store: store)
-                            LearnCard(insights: engine.learnings(battery: battery.items))
+                            LearnCard(insights: engine.learnings(battery: snapshots.latest?.items ?? []))
+                            SnapshotHistoryCard(snapshots: snapshots) { snap in
+                                deleteTarget = .snapshot(snap)
+                            }
                             HourHeatCard(store: store)
                             EventListCard(store: store) { event in
                                 deleteTarget = .one(event)
@@ -76,7 +81,10 @@ struct HistoryView: View {
                 Button("删除", role: .destructive) {
                     switch target {
                     case .one(let event): store.delete(event)
-                    case .all: store.clearAll()
+                    case .all:
+                        store.clearAll()
+                        snapshots.clear()
+                    case .snapshot(let snap): snapshots.delete(snap)
                     }
                     deleteTarget = nil
                 }
@@ -88,7 +96,9 @@ struct HistoryView: View {
                 case .one:
                     Text("这条记录删除后无法恢复。")
                 case .all:
-                    Text("将清空全部 \(store.events.count) 条记录，这个操作无法撤销。")
+                    Text("将清空全部 \(store.events.count) 条发热记录和 \(snapshots.snapshots.count) 条快照，这个操作无法撤销。")
+                case .snapshot(let snap):
+                    Text("「\(snap.topItems(1).first?.name ?? "这条快照")」的数据将被删除，无法恢复。")
                 }
             }
         }
@@ -256,6 +266,91 @@ struct HourHeatCard: View {
         if v < 0.40 { return Color.yellow.opacity(0.75) }
         if v < 0.70 { return Color.orange }
         return Color.red
+    }
+}
+
+// MARK: - 快照历史
+
+struct SnapshotHistoryCard: View {
+    @ObservedObject var snapshots: SnapshotStore
+    let onDelete: (BatterySnapshot) -> Void
+
+    private var visible: [BatterySnapshot] {
+        Array(snapshots.snapshots.prefix(8))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("电池页快照")
+                    .font(.headline)
+                Spacer()
+                Text("\(snapshots.snapshots.count) 次")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, Theme.cardPad)
+            .padding(.top, Theme.cardPad)
+            .padding(.bottom, 10)
+
+            Divider()
+                .padding(.horizontal, Theme.cardPad)
+
+            if visible.isEmpty {
+                Text("还没有快照。回首页点「抓取」，用快捷指令自动截「设置 → 电池」页面。")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(Theme.cardPad)
+            } else {
+                ForEach(Array(visible.enumerated()), id: \.element.id) { index, snap in
+                    SnapshotRow(snapshot: snap)
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                onDelete(snap)
+                            } label: {
+                                Label("删除这条快照", systemImage: "trash")
+                            }
+                        }
+                    if index < visible.count - 1 {
+                        Divider()
+                            .padding(.leading, Theme.cardPad)
+                    }
+                }
+            }
+        }
+        .cardSurface(padding: 0)
+    }
+}
+
+struct SnapshotRow: View {
+    let snapshot: BatterySnapshot
+
+    private var timeText: String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "MM-dd HH:mm"
+        return f.string(from: snapshot.takenAt)
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(timeText)
+                    .font(.subheadline.weight(.medium))
+                if let top = snapshot.topItems(1).first {
+                    Text("\(top.name)  \(Int(top.percent))%")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 6)
+            Text("\(snapshot.items.count) 个 App")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, Theme.cardPad)
+        .padding(.vertical, 11)
     }
 }
 

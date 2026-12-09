@@ -5,11 +5,22 @@ import Charts
 
 struct DashboardView: View {
     @ObservedObject var engine: MonitorEngine
+    @ObservedObject var snapshots: SnapshotStore
+    let onCapture: () -> Void
 
     private var sortedItems: [AttributionItem] {
         engine.items.sorted {
             engine.ascending ? $0.percent < $1.percent : $0.percent > $1.percent
         }
+    }
+
+    private var diagnosis: Diagnosis {
+        AnomalyEngine.diagnose(
+            system: engine.system,
+            telemetry: engine.telemetry,
+            snapshots: snapshots,
+            anomalyFlag: engine.anomaly
+        )
     }
 
     var body: some View {
@@ -18,14 +29,12 @@ struct DashboardView: View {
                 VStack(spacing: 16) {
                     HeroCard(system: engine.system)
 
-                    if engine.anomaly {
-                        AnomalyBanner()
-                    }
+                    DiagnosisCard(diagnosis: diagnosis)
 
-                    InsightCard(
-                        system: engine.system,
-                        items: engine.items,
-                        anomaly: engine.anomaly
+                    ProcessCard(
+                        snapshot: snapshots.latest,
+                        historyCount: snapshots.snapshots.count,
+                        onCapture: onCapture
                     )
 
                     AdviceCard(insights: engine.currentAdvice())
