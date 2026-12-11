@@ -5,13 +5,16 @@ import UIKit
 struct HeatApp: App {
     @StateObject private var store: EventStore
     @StateObject private var snapshots: SnapshotStore
+    @StateObject private var powerlog: PowerlogStore
     @StateObject private var engine: MonitorEngine
 
     init() {
         let s = EventStore()
         let snaps = SnapshotStore()
+        let pl = PowerlogStore()
         _store = StateObject(wrappedValue: s)
         _snapshots = StateObject(wrappedValue: snaps)
+        _powerlog = StateObject(wrappedValue: pl)
         _engine = StateObject(wrappedValue: MonitorEngine(store: s))
 
         // 后台任务必须在启动完成前注册
@@ -20,13 +23,14 @@ struct HeatApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView(engine: engine, store: store, snapshots: snapshots)
+            RootView(engine: engine, store: store, snapshots: snapshots, powerlog: powerlog)
                 .onAppear { engine.start() }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
                     engine.stop()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
                     engine.start()
+                    powerlog.load()
                     ingestPhoto()
                 }
                 .task {
@@ -36,15 +40,10 @@ struct HeatApp: App {
         }
     }
 
-    /// 回到前台时扫一次相册，把新截图消化掉
+    /// 回到前台时扫一次专属相簿（快捷指令通道）
     private func ingestPhoto() {
         Task { @MainActor in
-            // 先看专属相簿（快捷指令通道），再看系统截图（零配置通道）
             if let snapshot = await SnapshotIngest.scanAndIngest() {
-                snapshots.append(snapshot)
-                return
-            }
-            if let snapshot = await SnapshotIngest.scanScreenshots() {
                 snapshots.append(snapshot)
             }
         }
@@ -55,6 +54,7 @@ struct RootView: View {
     @ObservedObject var engine: MonitorEngine
     @ObservedObject var store: EventStore
     @ObservedObject var snapshots: SnapshotStore
+    @ObservedObject var powerlog: PowerlogStore
 
     @State private var tab = 0
     @State private var showGuide = false
@@ -64,6 +64,7 @@ struct RootView: View {
             DashboardView(
                 engine: engine,
                 snapshots: snapshots,
+                powerlog: powerlog,
                 onCapture: { showGuide = true }
             )
             .tabItem {
@@ -79,35 +80,31 @@ struct RootView: View {
         }
         .tint(Color(red: 0.95, green: 0.37, blue: 0.20))
         .sheet(isPresented: $showGuide) {
-            CaptureGuideView()
+            PowerlogGuideView()
         }
     }
 }
 
-// MARK: - 抓取引导
+// MARK: - Powerlog 引导
 
-struct CaptureGuideView: View {
+struct PowerlogGuideView: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var showAdvanced = false
-    @State private var opened = false
-
-    private let shortcutName = "HeatCheckCapture"
+    @State private var showShortcut = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    mainCard
-
-                    advancedCard
-
-                    note
+                    introCard
+                    stepsCard
+                    shortcutCard
+                    noteCard
                 }
                 .padding(.horizontal, Theme.hPad)
                 .padding(.vertical, 16)
             }
             .background(Color(.systemGroupedBackground))
-            .navigationTitle("抓取电池页")
+            .navigationTitle("导入 Powerlog")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -117,66 +114,64 @@ struct CaptureGuideView: View {
         }
     }
 
-    // MARK: 主路径：截屏即识别
-
-    private var mainCard: some View {
-        VStack(alignment: .leading, spacing: 16) {
+    private var introCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Text("推荐做法")
+                Text("真实数据")
                     .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(Color.accentColor, in: Capsule())
                 Spacer()
-                Text("不需要任何配置")
+                Text("需要一台电脑")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }
 
-            Text("截一张屏就行")
-                .font(.title3.weight(.semibold))
-
-            VStack(alignment: .leading, spacing: 14) {
-                step(1, "打开「设置 → 电池」", "滑到「按 App 查看」，让列表显示出来")
-                step(2, "按侧边键 + 音量上键截屏", "和平时截屏一样，不用管截到哪张")
-                step(3, "回到这个 App", "它会自动找最近那张截图，识别完直接列进「进程画像」")
-            }
-
-            Divider()
-
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "checkmark.shield.fill")
-                    .font(.caption)
-                    .foregroundStyle(.green)
-                    .padding(.top, 1)
-                Text("识别在你手机本地完成，截图不会被上传，也不会被删除。")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            Text("iOS 不允许 App 读取别的 App 的耗电，但系统内部有一张 Powerlog 表，记录每个 App 实际用了多少毫安时。它随加密备份一起导出，拿到的是实测值。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .cardSurface()
     }
 
-    // MARK: 进阶：全自动
+    private var stepsCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("三步一次搞定")
+                .font(.headline)
 
-    private var advancedCard: some View {
+            step(1, "电脑上备份一次", "iTunes 里勾选「加密本地备份」，设一个密码并记住，点「立即备份」。")
+            step(2, "跑解析脚本", "在项目目录执行：\npython tools\\powerlog_report.py --password 你的密码")
+            step(3, "把 JSON 放进 App", "脚本会生成 powerlog_日期.json，改名为 powerlog.json，通过 iTunes 的「文件共享」拖进「发热检查」。")
+
+            Divider()
+
+            Text("放进来的文件不会上传，全部在本机解析。每次想更新数据，重复第 2、3 步即可。")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .cardSurface()
+    }
+
+    private var shortcutCard: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
                 withAnimation(.easeInOut(duration: 0.2)) {
-                    showAdvanced.toggle()
+                    showShortcut.toggle()
                 }
             } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: "gearshape.2")
+                    Image(systemName: "wand.and.stars")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Text("想让它自己定时抓？（可选）")
+                    Text("没有电脑时的备用做法")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.primary)
                     Spacer()
-                    Image(systemName: showAdvanced ? "chevron.up" : "chevron.down")
+                    Image(systemName: showShortcut ? "chevron.up" : "chevron.down")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.tertiary)
                 }
@@ -184,96 +179,48 @@ struct CaptureGuideView: View {
             }
             .buttonStyle(.plain)
 
-            if showAdvanced {
+            if showShortcut {
                 Divider()
                     .padding(.vertical, 12)
 
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("用快捷指令在插上充电器时自动截电池页，完全不用手动。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    VStack(alignment: .leading, spacing: 10) {
-                        step(1, "打开「快捷指令」→ 自动化 → +", nil)
-                        step(2, "选「充电器」→ 已连接", nil)
-                        step(3, "加四个动作：打开 URL 填 `prefs:root=BATTERY_USAGE`、等待 1 秒、截屏、存储到相簿（选 HeatCheck）", nil)
-                        step(4, "关掉「运行前询问」，命名 \(shortcutName)", nil)
-                    }
-
-                    Button {
-                        runShortcut()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "bolt.fill")
-                            Text(opened ? "再运行一次" : "先试运行一次")
-                        }
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 11)
-                        .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        if let url = URL(string: "shortcuts://") {
-                            UIApplication.shared.open(url)
-                        }
-                    } label: {
-                        Text("打开快捷指令 App")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                }
+                Text("用快捷指令在插上充电器时自动截电池页，存进相册的「HeatCheck」文件夹，App 会 OCR 出百分比。精度不如 Powerlog，但不用电脑。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .cardSurface()
     }
 
-    private var note: some View {
+    private var noteCard: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("为什么不能一键设置")
+            Text("为什么不能在手机上直连")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
-            Text("iOS 不允许任何 App 自动创建快捷指令。导入接口从 iOS 15 起要求 Apple 签名，而签名工具只在 Mac 上。所以自动化的最后一步只能由你在手机上点几下。")
+            Text("Powerlog 位于系统共享容器的 BatteryLife 目录，未越狱的 App 没有权限进入。备份是唯一不破坏系统完整性的取数方式——它走的是 Apple 官方通道。")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    private func step(_ n: Int, _ title: String, _ detail: String?) -> some View {
+    private func step(_ n: Int, _ title: String, _ detail: String) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Text("\(n)")
                 .font(.system(size: 11, weight: .bold))
                 .foregroundStyle(.white)
                 .frame(width: 18, height: 18)
                 .background(Color.accentColor, in: Circle())
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(title)
-                    .font(.footnote)
+                    .font(.footnote.weight(.medium))
                     .foregroundStyle(.primary)
+                Text(detail)
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
-                if let detail {
-                    Text(detail)
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
             }
             Spacer(minLength: 0)
-        }
-    }
-
-    private func runShortcut() {
-        let encoded = shortcutName.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? shortcutName
-        guard let url = URL(string: "shortcuts://run-shortcut?name=\(encoded)") else { return }
-        UIApplication.shared.open(url) { success in
-            if success {
-                DispatchQueue.main.async { opened = true }
-            }
         }
     }
 }

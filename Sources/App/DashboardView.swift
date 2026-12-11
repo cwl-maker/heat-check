@@ -6,6 +6,7 @@ import Charts
 struct DashboardView: View {
     @ObservedObject var engine: MonitorEngine
     @ObservedObject var snapshots: SnapshotStore
+    @ObservedObject var powerlog: PowerlogStore
     let onCapture: () -> Void
 
     private var sortedItems: [AttributionItem] {
@@ -33,6 +34,7 @@ struct DashboardView: View {
 
                     ProcessCard(
                         snapshot: snapshots.latest,
+                        powerlog: powerlog.report,
                         historyCount: snapshots.snapshots.count,
                         onCapture: onCapture
                     )

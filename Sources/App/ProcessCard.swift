@@ -124,8 +124,30 @@ struct DiagnosisCard: View {
 
 struct ProcessCard: View {
     let snapshot: BatterySnapshot?
+    let powerlog: PowerlogReport?
     let historyCount: Int
     let onCapture: () -> Void
+
+    private var displayItems: [BatteryUsageItem] {
+        if let report = powerlog, !report.apps.isEmpty {
+            return report.apps.prefix(8).map {
+                BatteryUsageItem(name: $0.name, percent: $0.percent)
+            }
+        }
+        return snapshot?.topItems(6) ?? []
+    }
+
+    private var hasData: Bool { !displayItems.isEmpty }
+
+    private var subtitle: String {
+        if let report = powerlog, !report.apps.isEmpty {
+            return "Powerlog 实测 · \(report.window_hours) 小时"
+        }
+        if historyCount > 0 {
+            return "\(historyCount) 次历史 · 来自系统电池页"
+        }
+        return "还没有数据"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -133,9 +155,9 @@ struct ProcessCard: View {
             Divider()
                 .padding(.horizontal, Theme.cardPad)
 
-            if let snapshot {
-                list(snapshot)
-                footer(snapshot)
+            if hasData {
+                list
+                footer
             } else {
                 emptyState
             }
@@ -150,18 +172,16 @@ struct ProcessCard: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("进程画像")
                     .font(.headline)
-                Text(historyCount == 0
-                     ? "还没有快照"
-                     : "\(historyCount) 次历史 · 来自系统电池页")
+                Text(subtitle)
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }
             Spacer()
             Button(action: onCapture) {
                 HStack(spacing: 4) {
-                    Image(systemName: "arrow.clockwise")
+                    Image(systemName: "square.and.arrow.down")
                         .font(.system(size: 9, weight: .bold))
-                    Text("抓取")
+                    Text("导入")
                         .font(.caption.weight(.medium))
                 }
                 .foregroundStyle(.secondary)
@@ -178,12 +198,11 @@ struct ProcessCard: View {
 
     // MARK: 列表
 
-    private func list(_ snapshot: BatterySnapshot) -> some View {
-        let items = snapshot.topItems(6)
-        return VStack(spacing: 0) {
-            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+    private var list: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(displayItems.enumerated()), id: \.element.name) { index, item in
                 ProcessRow(item: item)
-                if index < items.count - 1 {
+                if index < displayItems.count - 1 {
                     Divider()
                         .padding(.leading, Theme.cardPad)
                 }
@@ -195,22 +214,34 @@ struct ProcessCard: View {
 
     // MARK: 底部
 
-    private func footer(_ snapshot: BatterySnapshot) -> some View {
+    private var footer: some View {
         HStack(spacing: 6) {
-            Image(systemName: "clock")
+            Image(systemName: powerlog == nil ? "clock" : "bolt.horizontal.circle")
                 .font(.system(size: 9))
                 .foregroundStyle(.tertiary)
-            Text(timeText(snapshot.takenAt))
+            Text(footerText)
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
             Spacer()
-            Text("合计 \(Int(snapshot.coverage))%")
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
+            if let report = powerlog, !report.apps.isEmpty {
+                Text("合计 \(Int(report.total_mah)) mAh")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
         }
         .padding(.horizontal, Theme.cardPad)
         .padding(.top, 10)
         .padding(.bottom, Theme.cardPad)
+    }
+
+    private var footerText: String {
+        if let report = powerlog, !report.apps.isEmpty {
+            return "\(report.apps.count) 个 App · \(report.generated_at.replacingOccurrences(of: "T", with: " "))"
+        }
+        if let snapshot {
+            return timeText(snapshot.takenAt)
+        }
+        return ""
     }
 
     // MARK: 空状态
@@ -220,10 +251,10 @@ struct ProcessCard: View {
             Image(systemName: "square.stack.3d.up.slash")
                 .font(.system(size: 26, weight: .light))
                 .foregroundStyle(.tertiary)
-            Text("还没有抓取过电池页")
+            Text("还没有导入数据")
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.secondary)
-            Text("打开「设置 → 电池」截一张屏，回到这里会自动识别。\n点右上角「抓取」看具体做法。")
+            Text("在电脑上跑一次 Powerlog 解析，把生成的 JSON\n放进这个 App，这里会列出每个 App 的真实耗电。\n点右上角「导入」看具体做法。")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
                 .multilineTextAlignment(.center)

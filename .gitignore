@@ -37,3 +37,6 @@ _sideloadly*.png
 # 构建输出目录
 HeatCheck-build/
 *.zip
+
+# Powerlog 运行时产物
+tools/powerlog_work/

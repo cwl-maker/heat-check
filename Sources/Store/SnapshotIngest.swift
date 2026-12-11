@@ -45,57 +45,6 @@ enum SnapshotIngest {
         return snapshot
     }
 
-    // MARK: - 系统截图通道（零配置）
-
-    /// 扫描系统「截图」相簿里近 6 小时的新截图。
-    /// 能识别出至少 3 个「App 名 + 百分比」才判定为电池页；原图保留不删。
-    static func scanScreenshots() async -> BatterySnapshot? {
-        let status = await requestAuth()
-        guard status == .authorized || status == .limited else { return nil }
-
-        let collections = PHAssetCollection.fetchAssetCollections(
-            with: .smartAlbum,
-            subtype: .smartAlbumScreenshots,
-            options: nil
-        )
-        guard let album = collections.firstObject else { return nil }
-
-        let options = PHFetchOptions()
-        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-        options.fetchLimit = 30
-
-        let assets = PHAsset.fetchAssets(in: album, options: options)
-        let skipped = skippedIdentifiers()
-        let cutoff = Date().addingTimeInterval(-6 * 3600)
-
-        var target: PHAsset?
-        assets.enumerateObjects { asset, _, stop in
-            guard let created = asset.creationDate, created >= cutoff else { return }
-            guard !skipped.contains(asset.localIdentifier) else { return }
-            target = asset
-            stop.pointee = true
-        }
-        guard let asset = target else { return nil }
-
-        guard let data = await fetchData(asset), let image = UIImage(data: data) else {
-            markSkipped(asset)
-            return nil
-        }
-
-        let items = await BatteryOCR.recognize(image: image)
-        // 普通截图很难同时出现 3 个以上「App 名 + 百分比」，用这个兜住误判
-        guard items.count >= 3 else {
-            markSkipped(asset)
-            return nil
-        }
-
-        return BatterySnapshot(
-            takenAt: asset.creationDate ?? Date(),
-            items: items,
-            source: "screenshot"
-        )
-    }
-
     // MARK: - 权限
 
     private static func requestAuth() async -> PHAuthorizationStatus {
