@@ -223,7 +223,7 @@ struct ProcessCard: View {
             Text("还没有抓取过电池页")
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.secondary)
-            Text("点右上角「抓取」，用一个快捷指令自动截取\n「设置 → 电池」页面，这里会列出每个 App 的占比。")
+            Text("打开「设置 → 电池」截一张屏，回到这里会自动识别。\n点右上角「抓取」看具体做法。")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
                 .multilineTextAlignment(.center)

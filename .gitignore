@@ -33,3 +33,7 @@ Secrets.plist
 iTunes64Setup.exe
 _screen*.png
 _sideloadly*.png
+
+# 构建输出目录
+HeatCheck-build/
+*.zip
